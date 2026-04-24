@@ -65,7 +65,11 @@ public abstract class LazyBuildMixIn<JobT extends Job<JobT, RunT> & Queue.Task &
     private static final Logger LOGGER = Logger.getLogger(LazyBuildMixIn.class.getName());
 
     // [JENKINS-15156] builds accessed before onLoad or onCreatedFromScratch called
-    private @NonNull RunMap<RunT> builds = new RunMap<>(asJob());
+    //
+    // Volatile because onLoad() swaps this to a new RunMap, and readers like
+    // getBuildByNumber(), getLastBuild(), _getRuns() read it without synchronizing.
+    // Without volatile they could see the old (discarded) RunMap indefinitely.
+    private volatile @NonNull RunMap<RunT> builds = new RunMap<>(asJob());
 
     /**
      * Initializes this mixin.
@@ -126,19 +130,24 @@ public abstract class LazyBuildMixIn<JobT extends Job<JobT, RunT> & Queue.Task &
                 currentBuilds = (RunMap<RunT>) ((LazyLoadingJob) current).getLazyBuildMixIn().builds;
             }
         }
-        if (currentBuilds != null) {
-            // if we are reloading, keep all those that are still building intact
-            TreeMap<Integer, RunT> stillBuildingBuilds = new TreeMap<>();
-            for (RunT r : currentBuilds.getLoadedBuilds().values()) {
-                if (r.isBuilding()) {
-                    stillBuildingBuilds.put(r.getNumber(), r);
-                    LOGGER.log(Level.FINE, "keeping reloaded {0}", r);
+        // Synchronize on this to prevent a race with newBuild() (also synchronized on this).
+        // Without this lock, newBuild() can put() a build into the old RunMap after the
+        // still-building scan but before the field swap, permanently losing the build record.
+        synchronized (this) {
+            if (currentBuilds != null) {
+                // if we are reloading, keep all those that are still building intact
+                TreeMap<Integer, RunT> stillBuildingBuilds = new TreeMap<>();
+                for (RunT r : currentBuilds.getLoadedBuilds().values()) {
+                    if (r.isBuilding()) {
+                        stillBuildingBuilds.put(r.getNumber(), r);
+                        LOGGER.log(Level.FINE, "keeping reloaded {0}", r);
+                    }
                 }
+                // Do not use RunMap.put(Run) here, as it may trigger resolution of the replacing BuildReference.
+                _builds.putAll(stillBuildingBuilds);
             }
-            // Do not use RunMap.put(Run) here, as it may trigger resolution of the replacing BuildReference.
-            _builds.putAll(stillBuildingBuilds);
+            this.builds = _builds;
         }
-        this.builds = _builds;
     }
 
     private RunMap<RunT> createBuildRunMap() {
