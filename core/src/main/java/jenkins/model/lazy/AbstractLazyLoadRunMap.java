@@ -37,7 +37,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
@@ -137,7 +136,7 @@ public abstract class AbstractLazyLoadRunMap<R> extends AbstractMap<Integer, R> 
         assert this.dir == null;
         this.dir = dir;
         if (dir != null)
-            reloadBuildRefsFromDisk(Collections.emptyList());
+            loadNumberOnDisk();
     }
 
     /**
@@ -166,20 +165,13 @@ public abstract class AbstractLazyLoadRunMap<R> extends AbstractMap<Integer, R> 
      * Primarily for debugging and testing lazy loading behaviour.
      * @since 1.507
      */
-    public void purgeCache() {
-        reloadBuildRefsFromDisk(Collections.emptyList());
+    public synchronized void purgeCache() {
+        loadNumberOnDisk();
     }
 
     private static final Pattern BUILD_NUMBER = Pattern.compile("[0-9]+");
 
-    /**
-     * Rescans the build directory on disk and atomically replaces the in-memory
-     * build reference map, preserving any builds that are still running.
-     *
-     * @param buildsToPreserve builds to retain in the map (typically still-building runs)
-     */
-    @Restricted(NoExternalUse.class)
-    protected synchronized void reloadBuildRefsFromDisk(List<R> buildsToPreserve) {
+    private void loadNumberOnDisk() {
         String[] kids = dir.list();
         if (kids == null) {
             // the job may have just been created
@@ -202,9 +194,6 @@ public abstract class AbstractLazyLoadRunMap<R> extends AbstractMap<Integer, R> 
             } catch (NumberFormatException e) {
                 // matched BUILD_NUMBER but not an int?
             }
-        }
-        for (R r : buildsToPreserve) {
-            newBuildRefsMap.put(getNumberOf(r), createReference(r));
         }
         core.replaceBy(newBuildRefsMap);
     }
